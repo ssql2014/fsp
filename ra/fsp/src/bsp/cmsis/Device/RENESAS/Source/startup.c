@@ -40,14 +40,23 @@ typedef void (* exc_ptr_t)(void);
 void    Reset_Handler(void);
 void    Default_Handler(void);
 int32_t main(void);
+#if defined(BSP_MCU_R7KA8P1KFLCAC) && defined(MICROPY_RA8P1_SAFE_BOOT) && MICROPY_RA8P1_SAFE_BOOT
+void     SystemInit_MicroPythonSafeBoot(void);
+extern uint32_t _estack;
+#endif
 
 /*******************************************************************************************************************//**
  * MCU starts executing here out of reset. Main stack pointer is set up already.
  **********************************************************************************************************************/
 void Reset_Handler (void)
 {
+#if defined(BSP_MCU_R7KA8P1KFLCAC) && defined(MICROPY_RA8P1_SAFE_BOOT) && MICROPY_RA8P1_SAFE_BOOT
+    __set_MSP((uint32_t) &_estack);
+    SystemInit_MicroPythonSafeBoot();
+#else
     /* Initialize system using BSP. */
     SystemInit();
+#endif
 
     /* Call user application. */
     main();

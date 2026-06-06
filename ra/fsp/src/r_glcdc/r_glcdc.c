@@ -279,6 +279,14 @@ static volatile uint32_t g_frame_ctr       = 0;
 /* Tracks when an edited CLUT has been latched in */
 static volatile bool g_clut_data_latched[2] = {true, true};
 
+#if defined(MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST) && MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST
+volatile uint32_t g_ra8p1_glcdc_diag_stage;
+volatile uint32_t g_ra8p1_glcdc_diag_panel_clk_programmed;
+volatile uint32_t g_ra8p1_glcdc_diag_panel_clk_after_write;
+volatile uint32_t g_ra8p1_glcdc_diag_panel_clk_before_dsi;
+volatile int32_t  g_ra8p1_glcdc_diag_dsi_err;
+#endif
+
 /* Look-up table for r_glcdc_tcon_set */
 static uint32_t volatile * g_tcon_lut[] =
 {
@@ -362,6 +370,9 @@ fsp_err_t R_GLCDC_Open (display_ctrl_t * const p_api_ctrl, display_cfg_t const *
 
     /* Supply the peripheral clock to the GLCDC module */
     R_BSP_MODULE_START(FSP_IP_GLCDC, 0);
+#if defined(MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST) && MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST
+    g_ra8p1_glcdc_diag_stage = 1U;
+#endif
 
     /* Release GLCDC from a SW reset status. */
     R_GLCDC->BG.EN_b.SWRST = 1U;
@@ -429,7 +440,15 @@ fsp_err_t R_GLCDC_Open (display_ctrl_t * const p_api_ctrl, display_cfg_t const *
      * relevant hardware manual */
     glcdc_extended_cfg_t * p_extend     = (glcdc_extended_cfg_t *) p_ctrl->p_cfg->p_extend;
     mipi_dsi_instance_t  * dsi_instance = (mipi_dsi_instance_t *) p_extend->phy_layer;
+#if defined(MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST) && MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST
+    g_ra8p1_glcdc_diag_stage                = 3U;
+    g_ra8p1_glcdc_diag_panel_clk_before_dsi = R_GLCDC->SYSCNT.PANEL_CLK;
+#endif
     err = dsi_instance->p_api->open(dsi_instance->p_ctrl, dsi_instance->p_cfg);
+#if defined(MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST) && MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST
+    g_ra8p1_glcdc_diag_stage   = 4U;
+    g_ra8p1_glcdc_diag_dsi_err = err;
+#endif
 #endif
 
     if (FSP_SUCCESS == err)
@@ -1250,6 +1269,11 @@ static void r_glcdc_clock_set (display_cfg_t const * const p_cfg)
 
     /* Set panel clock configuration */
     R_GLCDC->SYSCNT.PANEL_CLK = pixsel | clksel | clken | dcdr;
+#if defined(MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST) && MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST
+    g_ra8p1_glcdc_diag_stage                 = 2U;
+    g_ra8p1_glcdc_diag_panel_clk_programmed  = pixsel | clksel | clken | dcdr;
+    g_ra8p1_glcdc_diag_panel_clk_after_write = R_GLCDC->SYSCNT.PANEL_CLK;
+#endif
 }
 
 /*******************************************************************************************************************//**

@@ -2523,22 +2523,16 @@ void bsp_clock_init (void)
  #endif
 
  #if BSP_MCU_GROUP_RA8_GEN2 && (BSP_CFG_CPU_CORE == 0)
-
-        /* Do not access the CM85 ITCM, DTCM, I-Cache, or D-Cache during voltage scaling change. */
-        /* Disable CM85 I-Cache allocations and invalidate for later coherence. */
+        /* RA8P1 BRINGUP: VSCMTSF poll hangs once VSCM has previously been set
+         * to 1 in this power cycle (software resets don't clear the latch).
+         * Per RA8P1 datasheet the high-voltage transition completes in ~3 us;
+         * we use a fixed 50 us software delay instead of the broken poll. */
         SCB_DisableICache();
-
-        /* Disable CM85 I-Cache and D-Cache lookups and allocations. D-Cache should already be clean and allocations disabled, so no cache maintenance required. */
         MEMSYSCTL->MSCR &= ~(MEMSYSCTL_MSCR_ICACTIVE_Msk | MEMSYSCTL_MSCR_DCACTIVE_Msk);
         __DSB();
         __ISB();
-
-        /* Always set not high VSCR_1 (non-default), change before enabling PLL.
-         * - Note this will consume more power than necessary for certain configurations. See User Manual for more information. */
         R_SYSTEM->VSCR_b.VSCM = 0x1U;
-        FSP_HARDWARE_REGISTER_WAIT(R_SYSTEM->VSCR_b.VSCMTSF, 0U);
-
-        /* Re-enable CM85 I-Cache and D-Cache lookups and allow allocations per CCR.xC (TZ banked) bits . */
+        R_BSP_SoftwareDelay(50, BSP_DELAY_UNITS_MICROSECONDS);
         MEMSYSCTL->MSCR |= (MEMSYSCTL_MSCR_ICACTIVE_Msk | MEMSYSCTL_MSCR_DCACTIVE_Msk);
         __DSB();
         __ISB();

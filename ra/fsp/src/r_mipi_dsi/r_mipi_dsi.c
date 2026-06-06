@@ -25,6 +25,38 @@
 #define DSI_PACKET_FORMAT_IS_SHORT(cmd_id)    ((cmd_id & 0x0F) <= 0x08)
 #define DSI_PACKET_FORMAT_IS_LONG(cmd_id)     ((cmd_id & 0x0F) > 0x08)
 
+#if defined(MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST) && MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST
+ #define MIPI_DSI_PRV_WAIT_TIMEOUT    (10000000U)
+ #define MIPI_DSI_PRV_WAIT_EQ(expression, expected_value)          \
+    do                                                            \
+    {                                                             \
+        uint32_t wait_count = MIPI_DSI_PRV_WAIT_TIMEOUT;          \
+        while (((expression) != (expected_value)) && wait_count)   \
+        {                                                         \
+            wait_count--;                                         \
+        }                                                         \
+        FSP_ERROR_RETURN((expression) == (expected_value), FSP_ERR_HARDWARE_TIMEOUT); \
+    } while (0)
+ #define MIPI_DSI_PRV_WAIT_UNTIL(condition)      \
+    do                                           \
+    {                                            \
+        uint32_t wait_count = MIPI_DSI_PRV_WAIT_TIMEOUT; \
+        while (!(condition) && wait_count)        \
+        {                                        \
+            wait_count--;                        \
+        }                                        \
+        FSP_ERROR_RETURN((condition), FSP_ERR_HARDWARE_TIMEOUT); \
+    } while (0)
+#else
+ #define MIPI_DSI_PRV_WAIT_EQ(expression, expected_value) \
+    FSP_HARDWARE_REGISTER_WAIT((expression), (expected_value))
+ #define MIPI_DSI_PRV_WAIT_UNTIL(condition) \
+    while (!(condition))                    \
+    {                                       \
+        /* Wait. */                         \
+    }
+#endif
+
 /***********************************************************************************************************************
  * Typedef definitions
  **********************************************************************************************************************/
@@ -48,6 +80,16 @@ typedef enum e_mipi_dsi_clock_state
  **********************************************************************************************************************/
 static volatile mipi_dsi_clock_state_t g_clock_state;
 static volatile bool g_video_started;
+
+#if defined(MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST) && MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST
+volatile uint32_t g_ra8p1_dsi_diag_stage;
+volatile uint32_t g_ra8p1_dsi_diag_panel_clk;
+volatile uint32_t g_ra8p1_dsi_diag_rstsr;
+volatile uint32_t g_ra8p1_dsi_diag_plsr;
+volatile uint32_t g_ra8p1_dsi_diag_linksr;
+volatile uint32_t g_ra8p1_dsi_diag_vmsr;
+volatile int32_t  g_ra8p1_dsi_diag_err;
+#endif
 
 const mipi_dsi_api_t g_mipi_dsi =
 {
@@ -74,11 +116,11 @@ void mipi_dsi_ppi_isr(void);
 static void dsi_isr_enable(mipi_dsi_irq_cfg_t const * irq_cfg, mipi_dsi_instance_ctrl_t * p_ctrl);
 static void dsi_isr_disable(mipi_dsi_irq_cfg_t const * irq_cfg);
 
-static void dsi_enter_reset(void);
+static fsp_err_t dsi_enter_reset(void);
 static void dsi_init_timing(mipi_dsi_cfg_t const * const p_cfg);
-static void dsi_exit_reset(mipi_dsi_cfg_t const * const p_cfg);
-static void dsi_hs_clock_start(mipi_dsi_instance_ctrl_t * p_ctrl);
-static void dsi_hs_clock_stop(mipi_dsi_instance_ctrl_t * p_ctrl);
+static fsp_err_t dsi_exit_reset(mipi_dsi_cfg_t const * const p_cfg);
+static fsp_err_t dsi_hs_clock_start(mipi_dsi_instance_ctrl_t * p_ctrl);
+static fsp_err_t dsi_hs_clock_stop(mipi_dsi_instance_ctrl_t * p_ctrl);
 
 static void dsi_init_video(mipi_dsi_cfg_t const * p_cfg);
 
@@ -118,7 +160,17 @@ fsp_err_t R_MIPI_DSI_Open (mipi_dsi_ctrl_t * const p_api_ctrl, mipi_dsi_cfg_t co
     FSP_ERROR_RETURN(MIPI_DSI_OPEN != p_ctrl->open, FSP_ERR_ALREADY_OPEN);
 #endif
 
+#if defined(MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST) && MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST
+    g_ra8p1_dsi_diag_stage     = 1U;
+    g_ra8p1_dsi_diag_panel_clk = R_GLCDC->SYSCNT.PANEL_CLK;
+    g_ra8p1_dsi_diag_rstsr     = R_MIPI_DSI->RSTSR;
+    g_ra8p1_dsi_diag_plsr      = R_MIPI_DSI->PLSR;
+    g_ra8p1_dsi_diag_linksr    = R_MIPI_DSI->LINKSR;
+    g_ra8p1_dsi_diag_vmsr      = R_MIPI_DSI->VMSR;
+    g_ra8p1_dsi_diag_err       = R_GLCDC->SYSCNT.PANEL_CLK_b.CLKEN ? FSP_SUCCESS : FSP_ERR_INVALID_STATE;
+#else
     FSP_ERROR_RETURN(R_GLCDC->SYSCNT.PANEL_CLK_b.CLKEN, FSP_ERR_INVALID_STATE);
+#endif
 
     /* Initialize internal state */
     g_clock_state   = MIPI_DSI_CLOCK_STATE_IDLE;
@@ -129,13 +181,48 @@ fsp_err_t R_MIPI_DSI_Open (mipi_dsi_ctrl_t * const p_api_ctrl, mipi_dsi_cfg_t co
     R_BSP_MODULE_START(FSP_IP_MIPI_DSI, 0);
 
     err = r_mipi_phy_open(p_cfg->p_mipi_phy_instance->p_ctrl, p_cfg->p_mipi_phy_instance->p_cfg);
+#if defined(MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST) && MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST
+    g_ra8p1_dsi_diag_stage  = 2U;
+    g_ra8p1_dsi_diag_rstsr  = R_MIPI_DSI->RSTSR;
+    g_ra8p1_dsi_diag_plsr   = R_MIPI_DSI->PLSR;
+    g_ra8p1_dsi_diag_linksr = R_MIPI_DSI->LINKSR;
+    g_ra8p1_dsi_diag_vmsr   = R_MIPI_DSI->VMSR;
+    if (FSP_SUCCESS != err)
+    {
+        g_ra8p1_dsi_diag_err = err;
+    }
+#endif
     FSP_ERROR_RETURN(FSP_SUCCESS == err, err);
 
     /* Perform sequence steps 4 to 8 from "Software Reset" in MIPI DSI section of the
      * relevant hardware hardware manual. */
-    dsi_enter_reset();
+    err = dsi_enter_reset();
+#if defined(MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST) && MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST
+    g_ra8p1_dsi_diag_stage  = 3U;
+    g_ra8p1_dsi_diag_rstsr  = R_MIPI_DSI->RSTSR;
+    g_ra8p1_dsi_diag_plsr   = R_MIPI_DSI->PLSR;
+    g_ra8p1_dsi_diag_linksr = R_MIPI_DSI->LINKSR;
+    g_ra8p1_dsi_diag_vmsr   = R_MIPI_DSI->VMSR;
+    if (FSP_SUCCESS != err)
+    {
+        g_ra8p1_dsi_diag_err = err;
+    }
+#endif
+    FSP_ERROR_RETURN(FSP_SUCCESS == err, err);
     dsi_init_timing(p_cfg);
-    dsi_exit_reset(p_cfg);
+    err = dsi_exit_reset(p_cfg);
+#if defined(MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST) && MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST
+    g_ra8p1_dsi_diag_stage  = 4U;
+    g_ra8p1_dsi_diag_rstsr  = R_MIPI_DSI->RSTSR;
+    g_ra8p1_dsi_diag_plsr   = R_MIPI_DSI->PLSR;
+    g_ra8p1_dsi_diag_linksr = R_MIPI_DSI->LINKSR;
+    g_ra8p1_dsi_diag_vmsr   = R_MIPI_DSI->VMSR;
+    if (FSP_SUCCESS != err)
+    {
+        g_ra8p1_dsi_diag_err = err;
+    }
+#endif
+    FSP_ERROR_RETURN(FSP_SUCCESS == err, err);
 
     /* Configure interrupt sources */
     mipi_dsi_extended_cfg_t * p_extend = (mipi_dsi_extended_cfg_t *) p_cfg->p_extend;
@@ -208,10 +295,37 @@ fsp_err_t R_MIPI_DSI_Open (mipi_dsi_ctrl_t * const p_api_ctrl, mipi_dsi_cfg_t co
 
     /* Mark control block as opened */
     p_ctrl->open = MIPI_DSI_OPEN;
+#if defined(MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST) && MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST
+    g_ra8p1_dsi_diag_stage  = 5U;
+    g_ra8p1_dsi_diag_rstsr  = R_MIPI_DSI->RSTSR;
+    g_ra8p1_dsi_diag_plsr   = R_MIPI_DSI->PLSR;
+    g_ra8p1_dsi_diag_linksr = R_MIPI_DSI->LINKSR;
+    g_ra8p1_dsi_diag_vmsr   = R_MIPI_DSI->VMSR;
+#endif
 
     /* Start high-speed clock and init video */
-    dsi_hs_clock_start(p_ctrl);
+    err = dsi_hs_clock_start(p_ctrl);
+#if defined(MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST) && MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST
+    g_ra8p1_dsi_diag_stage  = 6U;
+    g_ra8p1_dsi_diag_rstsr  = R_MIPI_DSI->RSTSR;
+    g_ra8p1_dsi_diag_plsr   = R_MIPI_DSI->PLSR;
+    g_ra8p1_dsi_diag_linksr = R_MIPI_DSI->LINKSR;
+    g_ra8p1_dsi_diag_vmsr   = R_MIPI_DSI->VMSR;
+    if (FSP_SUCCESS != err)
+    {
+        g_ra8p1_dsi_diag_err = err;
+    }
+#endif
+    FSP_ERROR_RETURN(FSP_SUCCESS == err, err);
     dsi_init_video(p_cfg);
+#if defined(MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST) && MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST
+    g_ra8p1_dsi_diag_stage  = 7U;
+    g_ra8p1_dsi_diag_rstsr  = R_MIPI_DSI->RSTSR;
+    g_ra8p1_dsi_diag_plsr   = R_MIPI_DSI->PLSR;
+    g_ra8p1_dsi_diag_linksr = R_MIPI_DSI->LINKSR;
+    g_ra8p1_dsi_diag_vmsr   = R_MIPI_DSI->VMSR;
+    g_ra8p1_dsi_diag_err    = FSP_SUCCESS;
+#endif
 
     /* Notify application that DSI is now open */
     mipi_dsi_callback_args_t callback_args;
@@ -243,7 +357,8 @@ fsp_err_t R_MIPI_DSI_Close (mipi_dsi_ctrl_t * const p_api_ctrl)
     fsp_err_t err = dsi_stop(p_ctrl);
     FSP_ERROR_RETURN(FSP_SUCCESS == err, err);
 
-    dsi_hs_clock_stop(p_ctrl);
+    err = dsi_hs_clock_stop(p_ctrl);
+    FSP_ERROR_RETURN(FSP_SUCCESS == err, err);
 
     mipi_dsi_cfg_t const    * p_cfg    = p_ctrl->p_cfg;
     mipi_dsi_extended_cfg_t * p_extend = (mipi_dsi_extended_cfg_t *) p_cfg->p_extend;
@@ -304,11 +419,7 @@ fsp_err_t R_MIPI_DSI_Start (mipi_dsi_ctrl_t * const p_api_ctrl)
         (((uint32_t) p_cfg->hfp_no_lp << R_MIPI_DSI_VMSET0R_HFPNOLP_Pos) & R_MIPI_DSI_VMSET0R_HFPNOLP_Msk) |
         R_MIPI_DSI_VMSET0R_VSTART_Msk;
 
-    while ((R_MIPI_DSI->VMSR_b.VIRDY != 1) && !g_video_started)
-    {
-        /* Wait for video mode ready status
-         *  NOTE: VMSR may be modified in isr */
-    }
+    MIPI_DSI_PRV_WAIT_UNTIL((R_MIPI_DSI->VMSR_b.VIRDY == 1) || g_video_started);
 
     g_video_started = true;
 
@@ -531,12 +642,7 @@ static fsp_err_t dsi_stop (mipi_dsi_instance_ctrl_t * p_ctrl)
         /* Initiate stop video output and wait  */
         R_MIPI_DSI->VMSET0R_b.VSTOP = 1U;
 
-        while ((R_MIPI_DSI->VMSR_b.STOP != 1) && g_video_started)
-        {
-            /* Wait for video mode stop
-             *  - VMSR.STOP must be zero before proceeding to stop GLCDC
-             *  NOTE: VMSR may be modified in isr */
-        }
+        MIPI_DSI_PRV_WAIT_UNTIL((R_MIPI_DSI->VMSR_b.STOP == 1) || !g_video_started);
 
         g_video_started = false;
 
@@ -696,7 +802,7 @@ static void dsi_call_callback (mipi_dsi_instance_ctrl_t * p_ctrl, mipi_dsi_callb
  * Enter Reset
  * Perform sequence steps 1 and 2 from "Software Reset" in the MIPI DSI section of the relevant hardware manual.
  **********************************************************************************************************************/
-static void dsi_enter_reset ()
+static fsp_err_t dsi_enter_reset ()
 {
     /* Enable clock lane */
     R_MIPI_DSI->TXSETR_b.CLEN = 1U;
@@ -705,7 +811,9 @@ static void dsi_enter_reset ()
     R_MIPI_DSI->RSTCR_b.SWRST = 1;
 
     /* Wait for reset process to start - Polling RSTSR is okay since it's not updated in interrupt.*/
-    FSP_HARDWARE_REGISTER_WAIT((R_MIPI_DSI->RSTSR & MIPI_DSI_RSRST_RESET_BITS), MIPI_DSI_RSRST_RESET_BITS);
+    MIPI_DSI_PRV_WAIT_EQ((R_MIPI_DSI->RSTSR & MIPI_DSI_RSRST_RESET_BITS), MIPI_DSI_RSRST_RESET_BITS);
+
+    return FSP_SUCCESS;
 }
 
 /*******************************************************************************************************************//**
@@ -762,23 +870,25 @@ static void dsi_init_timing (mipi_dsi_cfg_t const * const p_cfg)
  *
  * @param[in]     p_cfg     Pointer to MIPI DSI configuration structure
  **********************************************************************************************************************/
-static void dsi_exit_reset (mipi_dsi_cfg_t const * const p_cfg)
+static fsp_err_t dsi_exit_reset (mipi_dsi_cfg_t const * const p_cfg)
 {
     /* Transition data lanes to stop state */
     R_MIPI_DSI->RSTCR_b.FTXSTP = 1U;
 
     /* Wait for data lanes transition to stop state */
-    FSP_HARDWARE_REGISTER_WAIT((R_MIPI_DSI->RSTSR &
-                                (R_MIPI_DSI_RSTSR_DL0DIR_Msk | R_MIPI_DSI_RSTSR_DL0STP_Msk |
-                                 R_MIPI_DSI_RSTSR_DL1STP_Msk)),
-                               (((p_cfg->num_lanes * 2U) - 1U) << R_MIPI_DSI_RSTSR_DL0STP_Pos));
+    MIPI_DSI_PRV_WAIT_EQ((R_MIPI_DSI->RSTSR &
+                          (R_MIPI_DSI_RSTSR_DL0DIR_Msk | R_MIPI_DSI_RSTSR_DL0STP_Msk |
+                           R_MIPI_DSI_RSTSR_DL1STP_Msk)),
+                         (((p_cfg->num_lanes * 2U) - 1U) << R_MIPI_DSI_RSTSR_DL0STP_Pos));
 
     /* Clear the Force Tx Stop and Software Reset bits */
     R_MIPI_DSI->RSTCR_b.FTXSTP = 0U;
     R_MIPI_DSI->RSTCR_b.SWRST  = 0U;
 
     /* Wait for software reset to complete */
-    FSP_HARDWARE_REGISTER_WAIT((R_MIPI_DSI->RSTSR & MIPI_DSI_RSRST_RESET_BITS), 0);
+    MIPI_DSI_PRV_WAIT_EQ((R_MIPI_DSI->RSTSR & MIPI_DSI_RSRST_RESET_BITS), 0);
+
+    return FSP_SUCCESS;
 }
 
 /*******************************************************************************************************************//**
@@ -787,7 +897,7 @@ static void dsi_exit_reset (mipi_dsi_cfg_t const * const p_cfg)
  *
  * @param[in]     p_ctrl     Pointer to MIPI DSI instance control block
  **********************************************************************************************************************/
-static void dsi_hs_clock_start (mipi_dsi_instance_ctrl_t * p_ctrl)
+static fsp_err_t dsi_hs_clock_start (mipi_dsi_instance_ctrl_t * p_ctrl)
 {
     mipi_dsi_cfg_t const * p_cfg = p_ctrl->p_cfg;
 
@@ -799,14 +909,12 @@ static void dsi_hs_clock_start (mipi_dsi_instance_ctrl_t * p_ctrl)
     R_MIPI_DSI->HSCLKSETR = R_MIPI_DSI_HSCLKSETR_HSCLST_Msk |
                             (p_cfg->continuous_clock ? R_MIPI_DSI_HSCLKSETR_HSCLMD_Msk : 0U);
 
-    while ((R_MIPI_DSI->PLSR_b.CLLP2HS != p_cfg->continuous_clock) &&
-           (g_clock_state != MIPI_DSI_CLOCK_STATE_STARTED))
-    {
-        /* Wait for HS clock notification bit set to 1. (only in the continuous clock mode)
-         * NOTE: PLSR may be modified in ISR */
-    }
+    MIPI_DSI_PRV_WAIT_UNTIL((R_MIPI_DSI->PLSR_b.CLLP2HS == p_cfg->continuous_clock) ||
+                            (g_clock_state == MIPI_DSI_CLOCK_STATE_STARTED));
 
     g_clock_state = MIPI_DSI_CLOCK_STATE_STARTED;
+
+    return FSP_SUCCESS;
 }
 
 /***********************************************************************************************************************
@@ -815,20 +923,19 @@ static void dsi_hs_clock_start (mipi_dsi_instance_ctrl_t * p_ctrl)
  *
  * @param[in]     p_ctrl     Pointer to MIPI DSI instance control block
  **********************************************************************************************************************/
-static void dsi_hs_clock_stop (mipi_dsi_instance_ctrl_t * p_ctrl)
+static fsp_err_t dsi_hs_clock_stop (mipi_dsi_instance_ctrl_t * p_ctrl)
 {
     mipi_dsi_cfg_t const * p_cfg = p_ctrl->p_cfg;
 
     R_MIPI_DSI->HSCLKSETR_b.HSCLST = 0;
     g_clock_state = MIPI_DSI_CLOCK_STATE_STOPPING;
 
-    while ((R_MIPI_DSI->PLSR_b.CLHS2LP != p_cfg->continuous_clock) && (g_clock_state != MIPI_DSI_CLOCK_STATE_IDLE))
-    {
-        /* Wait for clock lane transition LP state.
-         * NOTE: PLSR may be modified in ISR */
-    }
+    MIPI_DSI_PRV_WAIT_UNTIL((R_MIPI_DSI->PLSR_b.CLHS2LP == p_cfg->continuous_clock) ||
+                            (g_clock_state == MIPI_DSI_CLOCK_STATE_IDLE));
 
     g_clock_state = MIPI_DSI_CLOCK_STATE_IDLE;
+
+    return FSP_SUCCESS;
 }
 
 /***********************************************************************************************************************
@@ -987,8 +1094,8 @@ void mipi_dsi_vin1_isr (void) {
     /* Perform reset according to "Software Reset" in the MIPI DSI section of the relevant hardware manual */
     if (vmsr_bits & (R_MIPI_DSI_VMSR_VBUFUDF_Msk | R_MIPI_DSI_VMSR_VBUFOVF_Msk))
     {
-        dsi_enter_reset();
-        dsi_exit_reset(p_ctrl->p_cfg);
+        (void) dsi_enter_reset();
+        (void) dsi_exit_reset(p_ctrl->p_cfg);
     }
 
     /* Restore context if RTOS is used */

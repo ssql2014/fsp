@@ -159,6 +159,104 @@ static void SystemRuntimeInit (const uint32_t external)
 
 #endif
 
+#if defined(BSP_MCU_R7KA8P1KFLCAC) && defined(MICROPY_RA8P1_SAFE_BOOT) && MICROPY_RA8P1_SAFE_BOOT
+volatile uint32_t g_ra8p1_safe_boot_diag_stage;
+volatile uint32_t g_ra8p1_safe_boot_diag_pdctrgd_before;
+volatile uint32_t g_ra8p1_safe_boot_diag_pdctrgd_after;
+volatile uint32_t g_ra8p1_safe_boot_diag_pgcsar;
+volatile uint32_t g_ra8p1_safe_boot_diag_psarc;
+volatile int32_t  g_ra8p1_safe_boot_diag_power_err;
+
+static uint32_t ra8p1_safe_boot_wait_power_domain (uint32_t expected)
+{
+    const uint32_t mask = R_SYSTEM_PDCTRGD_PDCSF_Msk | R_SYSTEM_PDCTRGD_PDPGSF_Msk;
+
+    for (uint32_t timeout = 1000000U; timeout > 0U; timeout--)
+    {
+        if ((R_SYSTEM->PDCTRGD & mask) == expected)
+        {
+            return 1U;
+        }
+    }
+
+    return 0U;
+}
+
+void SystemInit_MicroPythonSafeBoot (void)
+{
+    g_ra8p1_safe_boot_diag_stage     = 1U;
+    g_ra8p1_safe_boot_diag_power_err = 0;
+
+ #if !BSP_TZ_NONSECURE_BUILD
+    SCB->VTOR = (uint32_t) &__VECTOR_TABLE;
+ #endif
+
+ #if BSP_CFG_C_RUNTIME_INIT
+    SystemRuntimeInit(0);
+ #endif
+
+#if defined(MICROPY_RA8P1_SAFE_BOOT_CLOCKS) && MICROPY_RA8P1_SAFE_BOOT_CLOCKS
+    bsp_clock_init();
+    g_ra8p1_safe_boot_diag_stage = 2U;
+    SystemCoreClockUpdate();
+    g_ra8p1_safe_boot_diag_stage = 3U;
+
+ #if FSP_PRIV_TZ_USE_SECURE_REGS && !BSP_SECONDARY_CORE_BUILD
+    R_BSP_RegisterProtectDisable(BSP_REG_PROTECT_SAR);
+    R_PSCU->PSARB = 0;
+    R_PSCU->PSARC = 0;
+    R_PSCU->PSARD = 0;
+    R_PSCU->PSARE = 0;
+    g_ra8p1_safe_boot_diag_psarc = R_PSCU->PSARC;
+    R_BSP_RegisterProtectEnable(BSP_REG_PROTECT_SAR);
+ #endif
+
+ #if BSP_FEATURE_BSP_HAS_GRAPHICS_DOMAIN && !BSP_CFG_SKIP_INIT
+    g_ra8p1_safe_boot_diag_pgcsar          = R_SYSTEM->PGCSAR;
+    g_ra8p1_safe_boot_diag_pdctrgd_before = R_SYSTEM->PDCTRGD;
+
+    if ((((0 == R_SYSTEM->PGCSAR_b.NONSEC1) && FSP_PRIV_TZ_USE_SECURE_REGS) ||
+         ((1 == R_SYSTEM->PGCSAR_b.NONSEC1) && BSP_TZ_NONSECURE_BUILD)) && (0 != R_SYSTEM->PDCTRGD))
+    {
+        g_ra8p1_safe_boot_diag_stage = 4U;
+        R_BSP_RegisterProtectDisable(BSP_REG_PROTECT_OM_LPC_BATT);
+
+        if (!ra8p1_safe_boot_wait_power_domain(R_SYSTEM_PDCTRGD_PDPGSF_Msk))
+        {
+            g_ra8p1_safe_boot_diag_power_err = 1;
+        }
+        else
+        {
+            g_ra8p1_safe_boot_diag_stage = 5U;
+            R_SYSTEM->PDCTRGD            = 0;
+            if (!ra8p1_safe_boot_wait_power_domain(0U))
+            {
+                g_ra8p1_safe_boot_diag_power_err = 2;
+            }
+        }
+
+        R_BSP_RegisterProtectEnable(BSP_REG_PROTECT_OM_LPC_BATT);
+    }
+
+    g_ra8p1_safe_boot_diag_pdctrgd_after = R_SYSTEM->PDCTRGD;
+    g_ra8p1_safe_boot_diag_stage         = 6U;
+ #endif
+#else
+ #if BSP_FEATURE_CGC_HAS_MOCO
+    SystemCoreClock = BSP_MOCO_HZ;
+ #else
+    SystemCoreClock = BSP_HOCO_HZ;
+ #endif
+#endif
+
+    /* Safe boot skips full SystemInit(), but peripheral smoke paths still need
+     * IELSR/NVIC event links from vector_data.c before FSP drivers can raise
+     * callbacks. */
+    bsp_irq_cfg();
+}
+
+#endif
+
 /*******************************************************************************************************************//**
  * Initialize the MCU and the runtime environment.
  **********************************************************************************************************************/
@@ -354,6 +452,12 @@ void SystemInit (void)
 
     /* Zero initialize all available Cortex-M85 TCM memory if ECC is enabled for it and the very first project is executing.
      * This may be either a bootloader if present, or a Flat or Secure application. */
+ #if defined(BSP_MCU_R7KA8P1KFLCAC)
+    /*
+     * EK-RA8P1 MicroPython does not use TCM, and clearing DTCM at 0x20000000
+     * can stall after SCI boot recovery/partition reset.
+     */
+ #else
     if ((MEMSYSCTL->MSCR & MEMSYSCTL_MSCR_ECCEN_Msk) &&
         (SCB->VTOR == BSP_PRV_VTOR_FIRST_PROJECT))
     {
@@ -366,6 +470,7 @@ void SystemInit (void)
         memset_64((uint64_t *) BSP_PRV_ITCM_START_ADDRESS, 0, itcm_num_doublewords);
         memset_64((uint64_t *) BSP_PRV_DTCM_START_ADDRESS, 0, dtcm_num_doublewords);
     }
+ #endif
  #endif
 #endif
 

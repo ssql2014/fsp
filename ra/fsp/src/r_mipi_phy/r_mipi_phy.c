@@ -16,6 +16,24 @@
 
 #define MIPI_DSI_PRV_1MHZ    (1000000)
 
+#if (defined(MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST) && MICROPY_RA8P1_BRINGUP_MIPI_DSI_TEST) || \
+    (defined(MICROPY_RA8P1_BRINGUP_MIPI_CSI_TEST) && MICROPY_RA8P1_BRINGUP_MIPI_CSI_TEST)
+ #define MIPI_PHY_PRV_WAIT_TIMEOUT    (10000000U)
+ #define MIPI_PHY_PRV_WAIT_EQ(expression, expected_value)          \
+    do                                                            \
+    {                                                             \
+        uint32_t wait_count = MIPI_PHY_PRV_WAIT_TIMEOUT;          \
+        while (((expression) != (expected_value)) && wait_count)   \
+        {                                                         \
+            wait_count--;                                         \
+        }                                                         \
+        FSP_ERROR_RETURN((expression) == (expected_value), FSP_ERR_HARDWARE_TIMEOUT); \
+    } while (0)
+#else
+ #define MIPI_PHY_PRV_WAIT_EQ(expression, expected_value) \
+    FSP_HARDWARE_REGISTER_WAIT((expression), (expected_value))
+#endif
+
 /***********************************************************************************************************************
  * Typedef definitions
  **********************************************************************************************************************/
@@ -67,7 +85,7 @@ fsp_err_t r_mipi_phy_open (mipi_phy_ctrl_t * const p_api_ctrl, mipi_phy_cfg_t co
 
     /* Start D-PHY LDO and wait for startup */
     R_MIPI_PHY->DPHYPWRCR_b.PWRSEN = 1;
-    FSP_HARDWARE_REGISTER_WAIT((R_MIPI_PHY->DPHYSFR & R_MIPI_PHY_DPHYSFR_PWRSF_Msk), R_MIPI_PHY_DPHYSFR_PWRSF_Msk);
+    MIPI_PHY_PRV_WAIT_EQ((R_MIPI_PHY->DPHYSFR & R_MIPI_PHY_DPHYSFR_PWRSF_Msk), R_MIPI_PHY_DPHYSFR_PWRSF_Msk);
 
     /* Do not enable PLL for MIPI CSI */
 #if BSP_FEATURE_MIPI_CSI_IS_AVAILABLE
@@ -80,7 +98,8 @@ fsp_err_t r_mipi_phy_open (mipi_phy_ctrl_t * const p_api_ctrl, mipi_phy_cfg_t co
 
         /* Start D-PHY PLL and wait for startup */
         R_MIPI_PHY->DPHYPLOCR_b.PLLSTP = 0;
-        FSP_HARDWARE_REGISTER_WAIT((R_MIPI_PHY->DPHYSFR & R_MIPI_PHY_DPHYSFR_PLLSF_Msk), R_MIPI_PHY_DPHYSFR_PLLSF_Msk);
+        MIPI_PHY_PRV_WAIT_EQ((R_MIPI_PHY->DPHYSFR & R_MIPI_PHY_DPHYSFR_PLLSF_Msk),
+                             R_MIPI_PHY_DPHYSFR_PLLSF_Msk);
     }
 
     /* Set D-PHY timing parameters */
